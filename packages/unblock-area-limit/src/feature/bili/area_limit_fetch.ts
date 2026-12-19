@@ -12,6 +12,7 @@ import { applyCdnPolicyToPlayUrlResponse } from "./cdn_playurl"
 import { isSupportedCdnPlayUrlEndpoint } from "./cdn_playurl_endpoint"
 import { isSubtitleBodyUrl, rewriteSubtitleBodyJson, rewriteSubtitleMetadataUrl, rewriteSubtitleWebViewResponse } from "./subtitle_web_view"
 import space_account_info_map from "./space_account_info_map"
+import { describeProxyError, getProxyErrorPriority, isEntitlementProxyError } from "./proxy_errors"
 
 type ProxyArea = '' | 'cn' | 'th' | 'hk' | 'tw'
 type ProxyCandidate = { proxyHost: string, area: ProxyArea, label: string }
@@ -558,31 +559,9 @@ function describeProxyCandidate(candidate: { proxyHost: string, area: string }) 
     }
 }
 
-function describeProxyError(error: any) {
-    if (error instanceof Error) return error.message
-    if (error?.message) return error.message
-    if (error?.code != null) return `${error.code}${error.message ? ` ${error.message}` : ''}`
-    if (error?.status != null) return `HTTP ${error.status}`
-    return Objects.stringify(error)
-}
-
-function getProxyErrorPriority(error: any) {
-    const message = describeProxyError(error)
-    if (error?.code === -10403 || /(大会员|大會員|会员专享|會員專享|付费|付費|承包|权限|權限)/.test(message)) return 300
-    if (error?.code === 403 || error?.code === -40301 || /(地区限制|地區限制|区域限制|區域限制)/.test(message)) return 200
-    if (error instanceof Error) return 100
-    if (error?.status != null) return 80
-    if (error?.code != null) return 60
-    return 0
-}
-
 function choosePreferredProxyError(current: any, next: any) {
     if (!current) return next
     return getProxyErrorPriority(next) > getProxyErrorPriority(current) ? next : current
-}
-
-function isEntitlementProxyError(error: any) {
-    return getProxyErrorPriority(error) >= 300
 }
 
 function isTransientProxyError(error: any) {
