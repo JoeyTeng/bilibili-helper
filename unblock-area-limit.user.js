@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         解除B站区域限制
 // @namespace    https://github.com/JoeyTeng
-// @version      8.11.0
+// @version      8.11.1
 // @description  通过替换获取视频地址接口的方式, 实现解除B站区域限制;
 // @author       ipcjs
 // @supportURL   https://github.com/JoeyTeng/bilibili-helper
@@ -180,7 +180,7 @@ if (!Object.getOwnPropertyDescriptor(window, 'XMLHttpRequest').writable) {
 /** 脚本的主体部分, 在GM4中, 需要把这个函数转换成字符串, 注入到页面中, 故不要引用外部的变量 */
 function scriptSource(invokeBy) {
     // @template-content
-    const __BALH_BUILD_VERSION__ = "20261019T191708149Z";
+    const __BALH_BUILD_VERSION__ = "20261219T201715133Z";
     "use strict";
     (() => {
       // packages/unblock-area-limit/src/util/cookie.ts
@@ -3767,6 +3767,93 @@ function scriptSource(invokeBy) {
     </body>
 
     </html>`;
+
+      // packages/unblock-area-limit/src/feature/bili/proxy_errors.ts
+      var missingTokenPattern = /(?:access[_ -]?(?:key|token)|\btoken\b)[\s:：_-]*(?:is[\s_-]+)?(?:required|missing|not[\s_-]+provided|empty)|(?:missing|required)[\s:：_-]+(?:access[_ -]?(?:key|token)|token)/i;
+      var invalidTokenPattern = /(?:access[_ -]?(?:key|token)|\btoken\b)[\s:：_-]*(?:is[\s_-]+)?(?:invalid|expired|revoked)|(?:invalid|expired|revoked)[\s:：_-]+(?:access[_ -]?(?:key|token)|token)/i;
+      var missingAuthorizationPattern = /(?:缺少|未提供).{0,8}(?:access[_ -]?(?:key|token)|令牌|授权|授權)|(?:access[_ -]?(?:key|token)|令牌)(?:不能为空|不能為空)|^(?:未授权|未授權|需要(?:账号|帳號)?(?:授权|授權))/i;
+      var invalidAuthorizationPattern = /(?:access[_ -]?(?:key|token)|令牌|授权|授權)(?:已|已经|已經)?(?:无效|無效|失效|过期|過期|撤销|撤銷)/i;
+      var regionRestrictionPattern = /(?:地区|地區|区域|區域).*(?:限制|不可|不能|不允许|不允許|不支持|不支援|受限)|(?:仅限|僅限|限制|受限).*(?:地区|地區|区域|區域)|(?:area|region)[ _-]*(?:limit|restrict|block|unavailable)|not available.*(?:region|area)/i;
+      var entitlementRequirementPattern = /(?:大会员|大會員).*(?:专享|專享|权限|權限|开通|開通)|(?:需要|需开通|需開通).*(?:大会员|大會員)|会员专享|會員專享|付费观看|付費觀看|请先购买|請先購買|(?:vip|payment)[ _-]*required/i;
+      function getProxyAuthState(now = Date.now()) {
+        try {
+          if (!localStorage.getItem("access_key")?.trim()) return "missing";
+          const expiresAt = Number(localStorage.getItem("oauth_expires_at"));
+          if (Number.isFinite(expiresAt) && expiresAt > 0) {
+            const expiresAtMs = expiresAt < 1e12 ? expiresAt * 1e3 : expiresAt;
+            if (now >= expiresAtMs) return "expired";
+          }
+          return "present";
+        } catch (_) {
+          return "unknown";
+        }
+      }
+      function describeProxyError(error) {
+        if (error instanceof Error) return error.message;
+        if (error?.message || error?.msg) return String(error.message || error.msg);
+        if (error?.code != null) return String(error.code);
+        if (error?.status === 0) return "无法读取解析服务器响应（HTTP 0）";
+        if (error?.status != null) return `HTTP ${error.status}`;
+        return String(Objects.stringify(error));
+      }
+      function classifyProxyError(error) {
+        const message = describeProxyError(error);
+        if (missingTokenPattern.test(message) || missingAuthorizationPattern.test(message)) return "auth-required";
+        if (invalidTokenPattern.test(message) || invalidAuthorizationPattern.test(message)) return "auth-invalid";
+        if (regionRestrictionPattern.test(message)) return "region";
+        if (entitlementRequirementPattern.test(message)) return "entitlement";
+        if (error?.status === 401 || error?.status === 403 || error?.code === 401 || error?.code === 403) return "access-denied";
+        if (/(timeout|timed out|超时|逾時|逾时)/i.test(message)) return "timeout";
+        if (error?.status === 0 || /(failed to fetch|network error|networkerror|load failed)/i.test(message)) return "transport";
+        return "other";
+      }
+      function isEntitlementProxyError(error) {
+        return classifyProxyError(error) === "entitlement";
+      }
+      function getProxyErrorPriority(error) {
+        switch (classifyProxyError(error)) {
+          case "auth-required":
+          case "auth-invalid":
+            return 400;
+          case "entitlement":
+            return 300;
+          case "region":
+            return 200;
+        }
+        if (error instanceof Error) return 100;
+        if (error?.status != null) return 80;
+        if (error?.code != null) return 60;
+        return 0;
+      }
+      function getProxyErrorFeedback(error, authState = getProxyAuthState()) {
+        const kind = classifyProxyError(error);
+        const message = describeProxyError(error);
+        switch (kind) {
+          case "auth-required":
+            return { kind, title: "解析服务器要求账号授权", detail: "解析服务器明确要求账号授权。请在脚本设置中完成账号授权后重试。" };
+          case "auth-invalid":
+            return { kind, title: "解析服务器拒绝了账号授权", detail: "解析服务器提示授权无效或已过期。请在脚本设置中重新授权后重试。" };
+          case "region":
+            return { kind, title: "解析服务器返回地区限制", detail: `${message}。请检查所选解析服务器及对应地区设置。` };
+          case "entitlement":
+            return { kind, title: "该集需要相应观看权限", detail: `${message}。请确认授权账号具有该集所需的大会员或付费观看权限。` };
+          case "access-denied":
+            return { kind, title: "解析服务器拒绝访问", detail: `${message}。请检查该服务器的认证配置和账号授权；此响应不足以判断账号授权是否失效。` };
+          case "transport": {
+            const hints = {
+              missing: "未检测到脚本账号授权；部分解析服务器需要授权。请在脚本设置中完成账号授权后重试，也请检查网络和服务器状态。",
+              expired: "保存的账号授权已到期，请在脚本设置中重新授权后重试；本次请求的具体失败原因尚无法确认。",
+              present: "已检测到本地授权，但无法确认是否有效。请检查网络和服务器的跨域配置，必要时重新授权。",
+              unknown: "无法读取本地授权状态。请检查网络、解析服务器及脚本设置中的账号授权状态。"
+            };
+            return { kind, title: "无法读取解析服务器响应", detail: `${message}。${hints[authState]}` };
+          }
+          case "timeout":
+            return { kind, title: "解析服务器请求超时", detail: "请求解析服务器超时，请检查网络或更换解析服务器后重试。" };
+          default:
+            return { kind, title: "解析播放地址失败", detail: message };
+        }
+      }
 
       // packages/unblock-area-limit/src/feature/bili/cdn_selection.ts
       var KNOWN_PCDN_DOMAINS = Object.freeze([
@@ -7610,34 +7697,9 @@ function scriptSource(invokeBy) {
             if (/(僅|仅)限?(臺|台)(灣|湾)/.test(hintText)) return "tw";
             return void 0;
           }
-          function describeProxyError2(error) {
-            if (error instanceof Error) return error.message;
-            if (error?.message) return error.message;
-            if (error?.code != null) return `${error.code}${error.message ? ` ${error.message}` : ""}`;
-            if (error?.status != null) return `HTTP ${error.status}`;
-            return Objects.stringify(error);
-          }
-          function getProxyErrorPriority2(error) {
-            const message = describeProxyError2(error);
-            if (error?.code === -10403 || /(大会员|大會員|会员专享|會員專享|付费|付費|承包|权限|權限)/.test(message)) return 300;
-            if (error?.code === 403 || error?.code === -40301 || /(地区限制|地區限制|区域限制|區域限制)/.test(message)) return 200;
-            if (error instanceof Error) return 100;
-            if (error?.status != null) return 80;
-            if (error?.code != null) return 60;
-            return 0;
-          }
           function choosePreferredProxyError2(current, next) {
             if (!current) return next;
-            return getProxyErrorPriority2(next) > getProxyErrorPriority2(current) ? next : current;
-          }
-          function isEntitlementProxyError2(error) {
-            return getProxyErrorPriority2(error) >= 300;
-          }
-          function describeProxyErrorForUser(error) {
-            if (isEntitlementProxyError2(error)) {
-              return "大会员专享限制：当前账号没有该集播放权限。脚本只解除地区限制，不能绕过大会员或付费限制。";
-            }
-            return describeProxyError2(error);
+            return getProxyErrorPriority(next) > getProxyErrorPriority(current) ? next : current;
           }
           function isCurrentPlayInfoRequest(epId, requestId) {
             const currentEpId = getCurrentEpId();
@@ -7864,11 +7926,11 @@ function scriptSource(invokeBy) {
             return playUrl;
           }
           function isTransientProxyError2(error) {
-            const message = describeProxyError2(error);
+            const message = describeProxyError(error);
             return error instanceof Error || error?.status === 0 || error?.status >= 500 || error?.code >= 500 || error?.code === -500 || error?.code === -502 || error?.code === -412 || /(timeout|解析服务器错误|解析伺服器錯誤|server error|network|failed to fetch)/i.test(message);
           }
           function getProxyRetryDelay2(error, retryIndex) {
-            const delays = isEntitlementProxyError2(error) && hasAccessKey2() ? entitlementProxyRetryDelays2 : isTransientProxyError2(error) ? transientProxyRetryDelays2 : [];
+            const delays = isEntitlementProxyError(error) && hasAccessKey2() ? entitlementProxyRetryDelays2 : isTransientProxyError2(error) ? transientProxyRetryDelays2 : [];
             return delays[retryIndex];
           }
           function hasAccessKey2() {
@@ -7894,12 +7956,12 @@ function scriptSource(invokeBy) {
               const delay = getProxyRetryDelay2(error, retryIndex);
               if (delay === void 0) return Promise2.reject(nextPreferredError);
               playerStatusForRequest(epId, requestId, `正在重试${candidate.label}解析服务器`, {
-                detail: `${describeProxyError2(error)}，${delay}ms 后重试`
+                detail: `${describeProxyError(error)}，${delay}ms 后重试`
               });
               util_warn("replace playinfo by proxy candidate retry", describeProxyCandidate2(candidate), {
                 attempt: retryIndex + 1,
                 delay,
-                error: describeProxyError2(error)
+                error: describeProxyError(error)
               });
               return Async.timeout(delay).then(() => requestProxyCandidateWithRetry2(candidate, epId, requestId, request, retryIndex + 1, nextPreferredError));
             });
@@ -8034,7 +8096,7 @@ function scriptSource(invokeBy) {
                 if (!isCurrentPlayInfoRequest(epId, requestId)) return Promise2.reject(error);
                 lastCandidateError = choosePreferredProxyError2(lastCandidateError, error);
                 playerStatusForRequest(epId, requestId, `正在尝试下一个解析服务器`, {
-                  detail: `${candidate.label}失败：${describeProxyError2(error)}`
+                  detail: `${candidate.label}失败：${describeProxyError(error)}`
                 });
                 util_warn("replace playinfo by proxy candidate failed", describeProxyCandidate2(candidate), error);
                 return requestCandidate(index + 1);
@@ -8045,8 +8107,9 @@ function scriptSource(invokeBy) {
                 hidePlayerStatusForRequest(requestId);
                 return Promise2.reject(error);
               }
-              playerStatusForRequest(epId, requestId, isEntitlementProxyError2(error) ? "当前账号无该集播放权限" : "解析播放地址失败", {
-                detail: describeProxyErrorForUser(error),
+              const feedback = getProxyErrorFeedback(error);
+              playerStatusForRequest(epId, requestId, feedback.title, {
+                detail: feedback.detail,
                 state: "error"
               });
               return Promise2.reject(error);
@@ -10681,28 +10744,9 @@ function scriptSource(invokeBy) {
           area: candidate.area
         };
       }
-      function describeProxyError(error) {
-        if (error instanceof Error) return error.message;
-        if (error?.message) return error.message;
-        if (error?.code != null) return `${error.code}${error.message ? ` ${error.message}` : ""}`;
-        if (error?.status != null) return `HTTP ${error.status}`;
-        return Objects.stringify(error);
-      }
-      function getProxyErrorPriority(error) {
-        const message = describeProxyError(error);
-        if (error?.code === -10403 || /(大会员|大會員|会员专享|會員專享|付费|付費|承包|权限|權限)/.test(message)) return 300;
-        if (error?.code === 403 || error?.code === -40301 || /(地区限制|地區限制|区域限制|區域限制)/.test(message)) return 200;
-        if (error instanceof Error) return 100;
-        if (error?.status != null) return 80;
-        if (error?.code != null) return 60;
-        return 0;
-      }
       function choosePreferredProxyError(current, next) {
         if (!current) return next;
         return getProxyErrorPriority(next) > getProxyErrorPriority(current) ? next : current;
-      }
-      function isEntitlementProxyError(error) {
-        return getProxyErrorPriority(error) >= 300;
       }
       function isTransientProxyError(error) {
         const message = describeProxyError(error);
